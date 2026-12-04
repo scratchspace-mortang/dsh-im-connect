@@ -18,6 +18,11 @@ test('实体转义只作用于 & < >，代码段不参与语法改写', () => {
   assert.equal(toSlackMrkdwn('行内 `**code**` 保留'), '行内 `**code**` 保留')
 })
 
+test('出站保留用户提及，代码里的尖括号仍然转义', () => {
+  assert.equal(toSlackMrkdwn('请 <@U0CPA7UGWMR> 看一下'), '请 <@U0CPA7UGWMR> 看一下')
+  assert.equal(toSlackMrkdwn('**<@U0CPA7UGWMR>**'), '*<@U0CPA7UGWMR>*')
+  assert.equal(toSlackMrkdwn('`<@U0CPA7UGWMR>`'), '`&lt;@U0CPA7UGWMR&gt;`')
+})
 test('管道表格改成竖排，Slack 才不会原样显示竖线', () => {
   const table = ['| 名称 | 状态 | 备注 |', '| --- | --- | --- |', '| 构建 | 成功 | 无 |'].join('\n')
   assert.equal(toSlackMrkdwn(table), '*构建 · 成功*\n备注：无')
@@ -41,6 +46,18 @@ test('私聊直接响应，频道没被 @ 不驱动 agent', () => {
   assert.equal(slackRoute({ type: 'message', channel: 'C01ABC', channel_type: 'channel', user: 'U1', text: '普通聊天', ts: '1700000000.000100' }, BOT), undefined)
 })
 
+test('频道文件分享无需 @ 也进入会话，机器人上传的文件同样放行', () => {
+  const file = { id: 'F1', name: 'report.txt' }
+  const route = slackRoute({ type: 'message', subtype: 'file_share', channel: 'C01ABC', channel_type: 'channel', user: 'U1', text: '', ts: '1700000008.000900', files: [file] }, BOT)
+  assert.equal(route.addressed, true)
+  assert.equal(route.chatId, 'C01ABC~1700000008.000900')
+  assert.equal(route.threadTs, '1700000008.000900')
+  assert.equal(route.threadKey, 'C01ABC~1700000008.000900')
+  assert.equal(route.text, '')
+  const botRoute = slackRoute({ type: 'message', subtype: 'file_share', channel: 'C01ABC', channel_type: 'channel', user: 'U2', bot_id: 'B9', text: '', ts: '1700000009.001000', files: [file] }, BOT)
+  assert.equal(botRoute.addressed, true)
+  assert.equal(slackRoute({ type: 'message', subtype: 'file_share', channel: 'C01ABC', channel_type: 'channel', user: 'U1', text: '', ts: '1700000010.001100' }, BOT), undefined)
+})
 test('Slack 私聊和频道都能用 ! 与全角斜杠发送已知命令', () => {
   const dm = slackRoute({ type: 'message', channel: 'D01ABC', channel_type: 'im', user: 'U1', text: '!m', ts: '1700000000.000100' }, BOT)
   assert.equal(dm.text, '/menu')
@@ -233,4 +250,23 @@ test('机器人令牌被 Slack 拒绝时，报错指向 OAuth & Permissions 而�
   t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: false, error: 'invalid_auth' }))
   const channel = createSlackChannel({ token: 'xoxb-wrong', appToken: 'xapp-wrong' }, () => {})
   await assert.rejects(() => channel.start(), /Bot User OAuth Token/)
+})
+test('文件上传最终失败保留 Slack 方法、状态和错误码', async () => {
+  const impl = async (url, init) => {
+    const path = new URL(url).pathname.split('/').filter(Boolean).pop()
+    if (path === 'files.getUploadURLExternal') return Response.json({ ok: true, upload_url: 'https://files.slack.com/upload/1', file_id: 'F1' })
+    if (url.startsWith('https://files.slack.com/')) return new Response('', { status: 200 })
+    if (path === 'files.completeUploadExternal') return Response.json({ ok: false, error: 'invalid_arguments' })
+    return Response.json({ ok: false, error: 'unknown_method' })
+  }
+  const channel = createSlackChannel({ token: 'xoxb-1', appToken: 'xapp-1', fetchImpl: impl }, () => {})
+  await assert.rejects(
+    () => channel.sendFile('C01ABC~1700000000.000100', { name: 'note.txt', data: Buffer.from('note') }),
+    (error) => {
+      assert.equal(error.status, 200)
+      assert.equal(error.slackCode, 'invalid_arguments')
+      assert.equal(error.slackMethod, 'files.completeUploadExternal')
+      return true
+    },
+  )
 })

@@ -221,21 +221,24 @@ export function slackRoute(
   if (!userId || userId === botUserId) return undefined
   const direct = event.channel_type === 'im'
   const mentioned = event.type === 'app_mention' || slackMentionsBot(event.text, botUserId)
+  // 文件分享是用户明确发来的内容，即使没有 @ 机器人也必须进入会话；机器人上传的文件同样放行。
+  const fileShare = event.subtype === 'file_share' && Array.isArray(event.files) && event.files.length > 0
   // Allow other bots to drive this bot only when they explicitly @ it, so two bots cannot loop on thread follow-ups.
-  if (event.bot_id && !mentioned) return undefined
+  if (event.bot_id && !mentioned && !fileShare) return undefined
   const inbound = slackInboundText(event.text ?? '', botUserId)
   const text = normalizeSlackCommand(inbound)
   const prefixed = text.startsWith('/') && text !== inbound
   const threadRoot = direct ? undefined : (event.thread_ts && MESSAGE_TS.test(event.thread_ts) ? event.thread_ts : event.ts)
   const threadKey = threadRoot === event.ts ? `${event.channel}~${event.ts}` : `${event.channel}~${threadRoot ?? ''}`
   const inKnownThread = !direct && Boolean(event.thread_ts) && Boolean(knownThreads?.has(threadKey))
-  if (!direct && !mentioned && !inKnownThread && !prefixed) return undefined
+  const addressed = direct || mentioned || inKnownThread || prefixed || fileShare
+  if (!addressed) return undefined
   return {
     chatId: slackChatId(event.channel, threadRoot),
     channel: event.channel,
     ...(threadRoot ? { threadTs: threadRoot } : {}),
     kind: direct ? 'dm' : 'group',
-    addressed: direct || mentioned || inKnownThread || prefixed,
+    addressed,
     userId,
     ...(event.username ? { username: event.username } : {}),
     text,
@@ -281,6 +284,7 @@ function slackError(method: string, status: number, code?: string): Error {
   const throttled = status === 429 || code === 'ratelimited'
   return Object.assign(throttled ? new DeliveryRejected(message) : new Error(message), {
     status,
+    slackMethod: method,
     ...(code === undefined ? {} : { slackCode: code }),
     rejected,
     ...(auth ? { code: 'slack-401' } : {}),
@@ -754,9 +758,9 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
       }, { signal: abort })
       const uploadUrl = typeof ticket.upload_url === 'string' ? ticket.upload_url : ''
       const fileId = typeof ticket.file_id === 'string' ? ticket.file_id : ''
-      if (!uploadUrl || !fileId) throw Object.assign(new Error('slack-upload-ticket'), { rejected: true })
+      if (!uploadUrl || !fileId) throw Object.assign(new Error('slack-upload-ticket'), { rejected: true, slackMethod: 'files.getUploadURLExternal' })
       const target = new URL(uploadUrl)
-      if (target.protocol !== 'https:' || !target.hostname.toLowerCase().endsWith('.slack.com')) throw Object.assign(new Error('slack-upload-url'), { rejected: true })
+      if (target.protocol !== 'https:' || !target.hostname.toLowerCase().endsWith('.slack.com')) throw Object.assign(new Error('slack-upload-url'), { rejected: true, slackMethod: 'files.getUploadURLExternal' })
       const upload = await fetchImpl(uploadUrl, {
         method: 'POST',
         body: fileForm({ name, data: file.data }, 'file'),
@@ -765,7 +769,7 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
       })
       if (!upload.ok) {
         await upload.body?.cancel().catch(() => undefined)
-        throw Object.assign(new Error(`slack-upload-http-${upload.status}`), { status: upload.status })
+        throw Object.assign(new Error(`slack-upload-http-${upload.status}`), { status: upload.status, slackMethod: 'files.upload' })
       }
       await upload.body?.cancel().catch(() => undefined)
       await api('files.completeUploadExternal', {

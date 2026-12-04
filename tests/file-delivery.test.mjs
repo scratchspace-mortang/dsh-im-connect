@@ -19,7 +19,7 @@ function delivery(t, readAll, options = {}) {
     if (name === 'sessionController') return options.sessionController
   } }
   const channel = { id: 'test', sendFile: async (id, file) => files.push({ id, ...file }), send: async (id, text) => messages.push(text) }
-  const sender = new FileDelivery(host, () => {})
+  const sender = new FileDelivery(host, options.log ?? (() => {}))
   t.after(() => sender.dispose())
   return { sender, channel, files, messages, reads, target: () => ({ channel, chatId: 'chat' }) }
 }
@@ -113,6 +113,21 @@ for (const mode of ['denied', 'incomplete']) test(`Chat ${mode} 不发字节且�
   await s.sender.deliver(f.session, f.closing, s.target)
   assert.deepEqual(s.files.map(f => f.name), ['good.pdf'])
   assert.match(s.messages[0], /Could not send "bad.pdf"/)
+})
+test('文件回传失败日志记录诊断字段但不记录完整错误', async t => {
+  const f = fixture(['bad.pdf']), logs = []
+  const slackError = Object.assign(new Error('slack-files.completeUploadExternal-invalid_arguments'), {
+    status: 200,
+    slackCode: 'invalid_arguments',
+    slackMethod: 'files.completeUploadExternal',
+  })
+  const s = delivery(t, async () => { throw slackError }, { log: (line) => logs.push(line) })
+  await s.sender.deliver(f.session, f.closing, s.target)
+  assert.equal(logs.length, 1)
+  assert.match(logs[0], /status=200/)
+  assert.match(logs[0], /slackCode=invalid_arguments/)
+  assert.match(logs[0], /method=files\.completeUploadExternal/)
+  assert.ok(!logs[0].includes('slack-files.completeUploadExternal-invalid_arguments'))
 })
 for (const mode of ['rebind', 'dispose']) test(`读取途中 ${mode} 不回传`, async t => {
   const f = fixture()

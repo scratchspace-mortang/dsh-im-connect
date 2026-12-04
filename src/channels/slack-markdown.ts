@@ -20,6 +20,15 @@ export function escapeSlackText(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
+/**
+ * 出站用户提及必须保持 <@U...>，否则 Slack 只会显示转义后的文本，不会通知。
+ * 只还原严格用户 ID 形式的提及；代码段不调用本函数，尖括号仍按原样转义。
+ */
+const ESCAPED_USER_MENTION = /&lt;@([A-Z0-9]+)&gt;/g
+function restoreSlackMentions(value: string): string {
+  return value.replace(ESCAPED_USER_MENTION, '<@$1>')
+}
+
 /** 逐行竖排：前两列合成粗体标题，其余列写成「表头：值」。 */
 function renderTableRows(header: string[], rows: string[][]): string[] {
   const out: string[] = []
@@ -110,7 +119,7 @@ export function toSlackMrkdwn(text: string): string {
     const table = slackTableBlocks(lines, index)
     if (table) {
       if (out.length && out[out.length - 1] !== '') out.push('')
-      out.push(...table.rendered.map((row) => escapeSlackText(row)))
+      out.push(...table.rendered.map((row) => restoreSlackMentions(escapeSlackText(row))))
       if ((lines[table.next] ?? '') !== '') out.push('')
       index = table.next - 1
       continue
@@ -118,10 +127,10 @@ export function toSlackMrkdwn(text: string): string {
     const heading = HEADING.exec(line)
     if (heading) {
       // 标题在 Slack 里没有语法，转成整行粗体；内容不再二次转换，避免自产的星号被当斜体。
-      out.push(`*${slackInline(escapeSlackText(heading[1] ?? ''))}*`)
+      out.push(`*${restoreSlackMentions(slackInline(escapeSlackText(heading[1] ?? '')))}*`)
       continue
     }
-    out.push(codeSegments(line).map((part) => part.code ? escapeSlackText(part.text) : slackInline(escapeSlackText(part.text))).join(''))
+    out.push(codeSegments(line).map((part) => part.code ? escapeSlackText(part.text) : restoreSlackMentions(slackInline(escapeSlackText(part.text)))).join(''))
   }
   return out.join('\n')
 }

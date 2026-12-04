@@ -88,8 +88,14 @@ export class FileDelivery {
           if (this.lifetime.signal.aborted) { ok = false; return }
           if (missingFileError(error)) continue
           ok = false
-          const code = typeof (error as { code?: unknown })?.code === 'string' ? ` code=${(error as { code: string }).code}` : ''
-          this.log(`[${initial.channel.id}] 文件回传失败（${error instanceof Error ? error.name : 'Error'}${code}；敏感详情已隐藏）`)
+          const detail = error as { code?: unknown; status?: unknown; slackCode?: unknown; slackMethod?: unknown }
+          const fields = [
+            typeof detail.code === 'string' ? `code=${detail.code}` : '',
+            typeof detail.status === 'number' ? `status=${detail.status}` : '',
+            typeof detail.slackCode === 'string' ? `slackCode=${detail.slackCode}` : '',
+            typeof detail.slackMethod === 'string' ? `method=${detail.slackMethod}` : '',
+          ].filter(Boolean).join(' ')
+          this.log(`[${initial.channel.id}] 文件回传失败（${error instanceof Error ? error.name : 'Error'}${fields ? ` ${fields}` : ''}；敏感详情已隐藏）`)
           const latest = target()
           if (!latest || latest.channel !== initial.channel || latest.chatId !== initial.chatId) { ok = false; return }
           const text = withReplyLocale(this.host, () => replyText('文件“{0}”未能发送，请在网页 Chat 中打开该文件；也可让助手重新交付。', name))
