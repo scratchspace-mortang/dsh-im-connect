@@ -83,6 +83,16 @@ export interface SlackRoute {
     actionToken?: string;
     threadKey?: string;
 }
+export interface SlackHistoryMessage {
+    ts?: string;
+    user?: string;
+    bot_id?: string;
+    text?: string;
+    type?: string;
+    subtype?: string;
+}
+/** 把线程历史格式化成模型上下文：只保留旧消息，最新的排在最后。 */
+export declare function formatSlackHistory(messages: SlackHistoryMessage[], excludeTs?: string): string;
 /** chatId 是渠道不透明标识：频道号 + 线程根。 */
 export declare function slackChatId(channel: string, threadTs?: string): string;
 export declare function parseSlackChatId(chatId: string): {
