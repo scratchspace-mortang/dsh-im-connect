@@ -37,6 +37,18 @@ test('出站 @用户名 在已知用户 ID 时渲染成真正的提及', () => {
   assert.equal(prepareSlackText('```\n@hmkhang24-dot\n```', users), '```\n@hmkhang24-dot\n```')
 })
 
+test('标题里的行内代码不渲染提及，代码外的 @名字照常渲染', () => {
+  const users = new Map([['hmkhang24-dot', 'U0CPA7UGWMR']])
+  assert.equal(prepareSlackText('# `@hmkhang24-dot`', users), '*`@hmkhang24-dot`*')
+  assert.equal(prepareSlackText('# 请 @hmkhang24-dot', users), '*请 <@U0CPA7UGWMR>*')
+})
+
+test('表格单元格里的行内代码不渲染提及', () => {
+  const users = new Map([['hmkhang24-dot', 'U0CPA7UGWMR']])
+  const table = ['| 名称 | 值 |', '| --- | --- |', '| `@hmkhang24-dot` | x |'].join('\n')
+  assert.equal(prepareSlackText(table, users), '*`@hmkhang24-dot` · x*')
+})
+
 test('管道表格改成竖排，Slack 才不会原样显示竖线', () => {
   const table = ['| 名称 | 状态 | 备注 |', '| --- | --- | --- |', '| 构建 | 成功 | 无 |'].join('\n')
   assert.equal(toSlackMrkdwn(table), '*构建 · 成功*\n备注：无')
@@ -148,6 +160,18 @@ test('线程历史截断不切断提及 token，400 字预算仍然生效', () =
   const clipped = formatSlackHistory([{ ts: '1.2', user: 'U1', text: plain }])
   assert.ok(clipped.includes('y'.repeat(400)))
   assert.ok(!clipped.includes('y'.repeat(401)))
+})
+
+test('历史截断补全超过 64 字符的提及 token', () => {
+  const token = (size) => `<@${'A'.repeat(size)}>`
+  const line = (mention) => `[Slack thread history (1 earlier messages):\nU1 (Slack human): ${'x'.repeat(395)}${mention}]\n\n`
+  // 66 字符的 token：收口在截断点之后 65 个字符处，旧的 64 字符上限会把它切断。
+  const sixtySix = token(63)
+  assert.equal(sixtySix.length, 66)
+  assert.equal(formatSlackHistory([{ ts: '1.3', user: 'U1', text: 'x'.repeat(395) + sixtySix }]), line(sixtySix))
+  // 更长的 token 同样完整补全。
+  const longer = token(99)
+  assert.equal(formatSlackHistory([{ ts: '1.4', user: 'U1', text: 'x'.repeat(395) + longer }]), line(longer))
 })
 
 test('chatId 只接受合法频道号与线程时间戳', () => {

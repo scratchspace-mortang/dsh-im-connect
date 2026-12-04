@@ -307,3 +307,23 @@ test('机器人用户名映射在适配器重启后仍然可用于出站提及',
   const posted = second.calls.filter((call) => call.method === 'chat.postMessage').at(-1)
   assert.equal(posted.body.text, `请 <@${DOT_USER}> 复核`)
 })
+
+test('目录满 512 个后，同名不同 ID 的后到用户不覆盖已学习的映射', async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'slack-mentions-full-'))
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }))
+  const users = Array.from({ length: 512 }, (_, i) => [`user${i}`, `U${i}`])
+  writeFileSync(join(stateDir, 'slack-threads.json'), JSON.stringify({ botUserId: DSH_USER, threads: [], users }), 'utf8')
+  const f = fixture({ stateDir, botUserId: DSH_USER })
+  t.after(() => f.channel.stop())
+  await f.channel.start()
+  // 大小写不同的同名用户带着另一个 ID 到达；旧实现会把 user511 改写成 UOTHER。
+  f.emit({ type: 'events_api', envelope_id: 'dup-name', payload: { event: {
+    type: 'message', subtype: 'bot_message', channel: 'C01ABC', channel_type: 'channel',
+    user: 'UOTHER', bot_id: 'BOTHER', username: 'USER511', text: `<@${DSH_USER}> ping`, ts: '1700000900.000001',
+  } } })
+  await turn()
+  assert.equal(f.messages.length, 1)
+  await f.channel.send('C01ABC', '请 @user511 复核')
+  const posted = f.calls.filter((call) => call.method === 'chat.postMessage').at(-1)
+  assert.equal(posted.body.text, '请 <@U511> 复核')
+})

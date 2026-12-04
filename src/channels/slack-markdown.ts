@@ -121,6 +121,20 @@ function slackInlineWithMentions(value: string, mentions?: SlackMentionDirectory
 }
 
 /**
+ * 逐段处理一行：行内代码只做实体转义，其余片段还原提及、渲染目录，再按需转成 Markdown 语法。
+ * 标题和表格改写后仍走这里，代码段里的 @名字 不会变成提及。
+ */
+function renderSlackLine(value: string, mentions: SlackMentionDirectory | undefined, inlineSyntax: boolean): string {
+  return codeSegments(value)
+    .map((part) => {
+      if (part.code) return escapeSlackText(part.text)
+      const escaped = escapeSlackText(part.text)
+      return inlineSyntax ? slackInlineWithMentions(escaped, mentions) : renderSlackMentions(restoreSlackMentions(escaped), mentions)
+    })
+    .join('')
+}
+
+/**
  * Markdown → Slack mrkdwn。
  * 代码围栏与行内代码不做任何改写；围栏本身沿用 ```，Slack 同样支持。
  */
@@ -142,7 +156,7 @@ export function toSlackMrkdwn(text: string, mentions?: SlackMentionDirectory): s
     const table = slackTableBlocks(lines, index)
     if (table) {
       if (out.length && out[out.length - 1] !== '') out.push('')
-      out.push(...table.rendered.map((row) => renderSlackMentions(restoreSlackMentions(escapeSlackText(row)), mentions)))
+      out.push(...table.rendered.map((row) => renderSlackLine(row, mentions, false)))
       if ((lines[table.next] ?? '') !== '') out.push('')
       index = table.next - 1
       continue
@@ -150,10 +164,10 @@ export function toSlackMrkdwn(text: string, mentions?: SlackMentionDirectory): s
     const heading = HEADING.exec(line)
     if (heading) {
       // 标题在 Slack 里没有语法，转成整行粗体；内容不再二次转换，避免自产的星号被当斜体。
-      out.push(`*${slackInlineWithMentions(escapeSlackText(heading[1] ?? ''), mentions)}*`)
+      out.push(`*${renderSlackLine(heading[1] ?? '', mentions, true)}*`)
       continue
     }
-    out.push(codeSegments(line).map((part) => part.code ? escapeSlackText(part.text) : slackInlineWithMentions(escapeSlackText(part.text), mentions)).join(''))
+    out.push(renderSlackLine(line, mentions, true))
   }
   return out.join('\n')
 }

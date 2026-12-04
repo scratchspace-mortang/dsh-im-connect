@@ -139,8 +139,8 @@ function clipHistoryText(value: string, limit: number): string {
   const open = head.lastIndexOf('<@')
   if (open < 0 || head.includes('>', open)) return head
   const close = value.indexOf('>', open)
-  // 只补全一个还能收口的提及，不把后面的整段正文都带进来。
-  return close >= 0 && close - open <= 64 ? value.slice(0, close + 1) : head
+  // 补全被切断的提及，范围由这一行自然限定；找不到收口就按原预算截断。
+  return close >= 0 ? value.slice(0, close + 1) : head
 }
 
 function errorMessage(error: unknown): string {
@@ -426,7 +426,8 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
         if (!Array.isArray(entry) || entry.length !== 2) continue
         const [name, id] = entry
         if (typeof name !== 'string' || !name || typeof id !== 'string' || !id) continue
-        mentionUsers.set(name, id)
+        // 同名只认第一次记录的 ID，旧状态文件里的重复条目也不改写已有映射。
+        if (!mentionUsers.has(name)) mentionUsers.set(name, id)
       }
     }
   }
@@ -453,7 +454,8 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
   /** 记住入站消息里的用户名，出站时把 @名字 渲染成真实提及。 */
   function rememberMentionUser(name: string | undefined, userId: string | undefined): void {
     const handle = name?.trim().toLowerCase() ?? ''
-    if (!handle || !userId || mentionUsers.get(handle) === userId) return
+    // 同名（大小写不敏感）只认第一次出现的用户：后到的同名 ID 不能悄悄改写已有映射。
+    if (!handle || !userId || mentionUsers.has(handle)) return
     mentionUsers.set(handle, userId)
     while (mentionUsers.size > 512) mentionUsers.delete(mentionUsers.keys().next().value!)
     saveState()
