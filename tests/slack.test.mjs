@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createSlackChannel, parseSlackChatId, slackActionRoute, slackRoute, slackSocketUrl } from '../lib/channels/slack.js'
+import { createSlackChannel, formatSlackHistory, parseSlackChatId, slackActionRoute, slackRoute, slackSocketUrl } from '../lib/channels/slack.js'
 import { slackInboundText, toSlackMrkdwn } from '../lib/channels/slack-markdown.js'
 
 const BOT = 'U0BOT'
@@ -77,6 +77,12 @@ test('其他机器人在被 @ 时可以驱动本机器人，未被 @ 时仍不�
   assert.equal(route.chatId, 'C01ABC~1700000006.000700')
   assert.equal(route.text, '接力给 DSH')
   assert.equal(slackRoute({ type: 'message', channel: 'C01ABC', channel_type: 'channel', user: 'U2', bot_id: 'B9', text: '只在线程里接话', ts: '1700000007.000800', thread_ts: '1700000000.000100' }, BOT, new Map([['C01ABC~1700000000.000100', Date.now() + 60_000]])), undefined)
+})
+
+test('线程历史块排最旧在前，排除触发消息并保留机器人发言', () => {
+  assert.equal(formatSlackHistory([]), '')
+  assert.equal(formatSlackHistory([{ ts: '1700000003.000300', user: 'U1', text: '触发消息' }], '1700000003.000300'), '')
+  assert.equal(formatSlackHistory([{ ts: '1700000001.000100', user: 'U1', text: '第一句' }, { ts: '1700000002.000200', bot_id: 'B9', text: 'Dot 的回复' }]), '[Slack thread history (2 earlier messages):\nU1: 第一句\nbot:B9: Dot 的回复]\n\n')
 })
 
 test('chatId 只接受合法频道号与线程时间戳', () => {

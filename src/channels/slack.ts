@@ -132,6 +132,37 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+export interface SlackHistoryMessage {
+  ts?: string
+  user?: string
+  bot_id?: string
+  text?: string
+  type?: string
+  subtype?: string
+}
+
+const HISTORY_MAX_MESSAGES = 20
+const HISTORY_MESSAGE_CHARS = 400
+const HISTORY_TOTAL_CHARS = 4_000
+
+/** 把线程历史格式化成模型上下文：只保留旧消息，最新的排在最后。 */
+export function formatSlackHistory(messages: SlackHistoryMessage[], excludeTs?: string): string {
+  const kept = messages.filter((m) => typeof m?.text === 'string' && m.text.trim() !== '' && m.ts !== excludeTs && m.type !== 'message_changed' && m.subtype !== 'message_changed').slice(-HISTORY_MAX_MESSAGES)
+  if (kept.length === 0) return ''
+  const lines: string[] = []
+  let total = 0
+  for (const m of kept) {
+    const author = typeof m.user === 'string' && m.user !== '' ? m.user : (typeof m.bot_id === 'string' && m.bot_id !== '' ? `bot:${m.bot_id}` : 'unknown')
+    const text = clip(m.text!.trim(), HISTORY_MESSAGE_CHARS)
+    const cost = text.length + author.length + 2
+    if (total + cost > HISTORY_TOTAL_CHARS) break
+    total += cost
+    lines.push(`${author}: ${text}`)
+  }
+  if (lines.length === 0) return ''
+  return `[Slack thread history (${lines.length} earlier messages):\n${lines.join('\n')}]\n\n`
+}
+
 /** chatId 是渠道不透明标识：频道号 + 线程根。 */
 export function slackChatId(channel: string, threadTs?: string): string {
   return threadTs ? `${channel}~${threadTs}` : channel
@@ -428,6 +459,11 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
     return media
   }
 
+  async function loadThreadHistory(channel: string, threadTs: string, excludeTs?: string): Promise<string> {
+    const data = await api<{ messages?: SlackHistoryMessage[] }>('conversations.replies', { channel, ts: threadTs, limit: 50 })
+    return formatSlackHistory(Array.isArray(data.messages) ? data.messages : [], excludeTs)
+  }
+
   async function postMessage(chatId: string, text: string, signal?: AbortSignal, blocks?: unknown[]): Promise<{ ts?: string; channel?: string }> {
     const route = parseSlackChatId(chatId)
     return api<{ ts?: string; channel?: string }>('chat.postMessage', {
@@ -445,7 +481,19 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
     const route = slackRoute(event, botUserId, participatedThreads)
     if (!route) return
     if (!firstSight(seenEvents, `${route.channel}:${route.messageId}`)) return
+    const wasKnownThread = Boolean(route.threadKey && participatedThreads.has(route.threadKey))
     if (route.threadKey) rememberThread(route.threadKey)
+    let text = route.text
+    // 首次进入新线程时先补历史：事件里只带当条消息，前面的对话不在 DSH 会话里。
+    if (route.threadKey && !wasKnownThread && route.threadTs && !stopped) {
+      try {
+        const history = await loadThreadHistory(route.channel, route.threadTs, route.messageId)
+        if (history) text = history + text
+      } catch {
+        if (stopped) return
+        log('[slack] 线程历史读取失败，本次按无历史处理')
+      }
+    }
     let media: ImMedia[] = []
     if (event.files?.length) {
       try {
@@ -464,7 +512,7 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
       chatId: route.chatId,
       userId: route.userId,
       ...(route.username ? { username: route.username } : {}),
-      text: route.text,
+      text,
       ...(media.length ? { media } : {}),
       kind: route.kind,
       addressed: route.addressed,
