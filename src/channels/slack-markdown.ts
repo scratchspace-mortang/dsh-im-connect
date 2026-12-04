@@ -98,10 +98,33 @@ function codeSegments(line: string): { text: string; code: boolean }[] {
 }
 
 /**
- * Markdown → Slack mrkdwn。
- * 代码围栏内不做任何改写；围栏本身沿用 ```，Slack 同样支持。
+ * 已知 Slack 用户名 → 用户 ID。出站正文里的 @名字 只有写成 <@U...> 才会真正通知对方；
+ * 目录来自入站事件里已经出现过的用户，不需要额外的授权范围。
  */
-export function toSlackMrkdwn(text: string): string {
+export type SlackMentionDirectory = ReadonlyMap<string, string>
+
+/** 用户名末尾必须是字母数字：紧跟的句号、逗号等标点不属于名字。 */
+const MENTION_HANDLE = /(?<![A-Za-z0-9_@<])@([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)/g
+
+/** 把已知用户名的 @提及 换成真实提及；未知名字、邮箱和已有的 <@U...> 保持原样。 */
+export function renderSlackMentions(text: string, mentions?: SlackMentionDirectory): string {
+  if (!mentions || mentions.size === 0) return text
+  return text.replace(MENTION_HANDLE, (match, handle: string) => {
+    const id = mentions.get(handle.toLowerCase())
+    return id ? `<@${id}>` : match
+  })
+}
+
+/** 非代码段的行内处理：还原作者写的提及，渲染已知用户名，再做 Markdown 语法。 */
+function slackInlineWithMentions(value: string, mentions?: SlackMentionDirectory): string {
+  return slackInline(renderSlackMentions(restoreSlackMentions(value), mentions))
+}
+
+/**
+ * Markdown → Slack mrkdwn。
+ * 代码围栏与行内代码不做任何改写；围栏本身沿用 ```，Slack 同样支持。
+ */
+export function toSlackMrkdwn(text: string, mentions?: SlackMentionDirectory): string {
   const lines = (text ?? '').replace(/\r\n?/g, '\n').split('\n')
   const out: string[] = []
   let inCode = false
@@ -119,7 +142,7 @@ export function toSlackMrkdwn(text: string): string {
     const table = slackTableBlocks(lines, index)
     if (table) {
       if (out.length && out[out.length - 1] !== '') out.push('')
-      out.push(...table.rendered.map((row) => restoreSlackMentions(escapeSlackText(row))))
+      out.push(...table.rendered.map((row) => renderSlackMentions(restoreSlackMentions(escapeSlackText(row)), mentions)))
       if ((lines[table.next] ?? '') !== '') out.push('')
       index = table.next - 1
       continue
@@ -127,34 +150,17 @@ export function toSlackMrkdwn(text: string): string {
     const heading = HEADING.exec(line)
     if (heading) {
       // 标题在 Slack 里没有语法，转成整行粗体；内容不再二次转换，避免自产的星号被当斜体。
-      out.push(`*${restoreSlackMentions(slackInline(escapeSlackText(heading[1] ?? '')))}*`)
+      out.push(`*${slackInlineWithMentions(escapeSlackText(heading[1] ?? ''), mentions)}*`)
       continue
     }
-    out.push(codeSegments(line).map((part) => part.code ? escapeSlackText(part.text) : restoreSlackMentions(slackInline(escapeSlackText(part.text)))).join(''))
+    out.push(codeSegments(line).map((part) => part.code ? escapeSlackText(part.text) : slackInlineWithMentions(escapeSlackText(part.text), mentions)).join(''))
   }
   return out.join('\n')
 }
 
-/**
- * 已知 Slack 用户名 → 用户 ID。出站正文里的 @名字 只有写成 <@U...> 才会真正通知对方；
- * 目录来自入站事件里已经出现过的用户，不需要额外的授权范围。
- */
-export type SlackMentionDirectory = ReadonlyMap<string, string>
-
-const MENTION_HANDLE = /(?<![A-Za-z0-9_@<])@([A-Za-z0-9][A-Za-z0-9._-]*)/g
-
-/** 把已知用户名的 @提及 换成真实提及；未知名字、邮箱和已有的 <@U...> 保持原样。 */
-export function renderSlackMentions(text: string, mentions?: SlackMentionDirectory): string {
-  if (!mentions || mentions.size === 0) return text
-  return text.replace(MENTION_HANDLE, (match, handle: string) => {
-    const id = mentions.get(handle.toLowerCase())
-    return id ? `<@${id}>` : match
-  })
-}
-
 /** 出站正文：先转换再交给渠道分片，保证分片边界看到的是最终文本。 */
 export function prepareSlackText(text: string, mentions?: SlackMentionDirectory): string {
-  return toSlackMrkdwn(renderSlackMentions(text, mentions))
+  return toSlackMrkdwn(text, mentions)
 }
 
 const USER_MENTION = /<@([A-Z0-9]+)(?:\|([^>]*))?>/g

@@ -18,17 +18,17 @@ export declare function slackTableBlocks(lines: string[], index: number): {
  */
 export declare function slackInline(value: string): string;
 /**
- * Markdown → Slack mrkdwn。
- * 代码围栏内不做任何改写；围栏本身沿用 ```，Slack 同样支持。
- */
-export declare function toSlackMrkdwn(text: string): string;
-/**
  * 已知 Slack 用户名 → 用户 ID。出站正文里的 @名字 只有写成 <@U...> 才会真正通知对方；
  * 目录来自入站事件里已经出现过的用户，不需要额外的授权范围。
  */
 export type SlackMentionDirectory = ReadonlyMap<string, string>;
 /** 把已知用户名的 @提及 换成真实提及；未知名字、邮箱和已有的 <@U...> 保持原样。 */
 export declare function renderSlackMentions(text: string, mentions?: SlackMentionDirectory): string;
+/**
+ * Markdown → Slack mrkdwn。
+ * 代码围栏与行内代码不做任何改写；围栏本身沿用 ```，Slack 同样支持。
+ */
+export declare function toSlackMrkdwn(text: string, mentions?: SlackMentionDirectory): string;
 /** 出站正文：先转换再交给渠道分片，保证分片边界看到的是最终文本。 */
 export declare function prepareSlackText(text: string, mentions?: SlackMentionDirectory): string;
 /**

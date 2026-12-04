@@ -131,6 +131,18 @@ function clip(value: string, limit: number): string {
   return codePoints(value).slice(0, limit).join('')
 }
 
+/** 历史正文截断：截断点落在 <@U...> 里时补全这个提及，绝不把 token 切成两半。 */
+function clipHistoryText(value: string, limit: number): string {
+  const points = codePoints(value)
+  if (points.length <= limit) return value
+  const head = points.slice(0, limit).join('')
+  const open = head.lastIndexOf('<@')
+  if (open < 0 || head.includes('>', open)) return head
+  const close = value.indexOf('>', open)
+  // 只补全一个还能收口的提及，不把后面的整段正文都带进来。
+  return close >= 0 && close - open <= 64 ? value.slice(0, close + 1) : head
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -170,7 +182,7 @@ export function formatSlackHistory(messages: SlackHistoryMessage[], excludeTs?: 
       typeof m.user === 'string' && m.user !== '' ? m.user : undefined,
       typeof m.bot_id === 'string' && m.bot_id !== '' ? m.bot_id : undefined,
     )
-    const text = clip(m.text!.trim(), HISTORY_MESSAGE_CHARS)
+    const text = clipHistoryText(m.text!.trim(), HISTORY_MESSAGE_CHARS)
     const cost = text.length + author.length + 2
     if (total + cost > HISTORY_TOTAL_CHARS) break
     total += cost
@@ -249,7 +261,9 @@ export function slackRoute(
   const commandInput = slackInboundText(event.text ?? '', botUserId)
   const command = normalizeSlackCommand(commandInput)
   const prefixed = command !== commandInput && command !== ''
-  const text = prefixed ? command : inbound
+  // 已经是 / 开头的正文同样是命令：加发送者前缀后网关解析不出来。
+  const isCommand = command !== '' && command.startsWith('/')
+  const text = isCommand ? command : inbound
   const threadRoot = direct ? undefined : (event.thread_ts && MESSAGE_TS.test(event.thread_ts) ? event.thread_ts : event.ts)
   const threadKey = threadRoot === event.ts ? `${event.channel}~${event.ts}` : `${event.channel}~${threadRoot ?? ''}`
   const inKnownThread = !direct && Boolean(event.thread_ts) && Boolean(knownThreads?.has(threadKey))
@@ -266,7 +280,7 @@ export function slackRoute(
     text,
     messageId: event.ts,
     ...(direct ? {} : { threadKey }),
-    ...(prefixed ? { command: true } : {}),
+    ...(isCommand ? { command: true } : {}),
   }
 }
 

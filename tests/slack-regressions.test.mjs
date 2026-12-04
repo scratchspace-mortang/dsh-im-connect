@@ -267,6 +267,18 @@ test('频道里的 !命令 仍按命令原文投递，不带发送者前缀', as
   assert.equal(f.messages[0].text, '/help')
 })
 
+test('私聊里的 /命令 按命令原文投递，不带发送者前缀', async (t) => {
+  const f = fixture({ botUserId: DSH_USER })
+  t.after(() => f.channel.stop())
+  await f.channel.start()
+  f.emit({ type: 'events_api', envelope_id: 'dm-command', payload: { event: {
+    type: 'message', channel: 'D01ABC', channel_type: 'im', user: 'U1', text: '/help', ts: '1700000007.000001',
+  } } })
+  await turn()
+  assert.equal(f.messages.length, 1)
+  assert.equal(f.messages[0].text, '/help')
+})
+
 test('已知机器人用户名在出站正文里渲染成真实提及', async (t) => {
   const f = fixture({ botUserId: DSH_USER })
   t.after(() => f.channel.stop())

@@ -32,6 +32,9 @@ test('出站 @用户名 在已知用户 ID 时渲染成真正的提及', () => {
   assert.equal(prepareSlackText('<@U0CPA7UGWMR> 已提及', users), '<@U0CPA7UGWMR> 已提及')
   assert.equal(prepareSlackText('<@U0CPA7UGWMR|hmkhang24-dot> 已提及', users), '<@U0CPA7UGWMR|hmkhang24-dot> 已提及')
   assert.equal(prepareSlackText('没有目录时 @hmkhang24-dot 保持原样'), '没有目录时 @hmkhang24-dot 保持原样')
+  assert.equal(prepareSlackText('@hmkhang24-dot. 看一下', users), '<@U0CPA7UGWMR>. 看一下')
+  assert.equal(prepareSlackText('`@hmkhang24-dot` 字面', users), '`@hmkhang24-dot` 字面')
+  assert.equal(prepareSlackText('```\n@hmkhang24-dot\n```', users), '```\n@hmkhang24-dot\n```')
 })
 
 test('管道表格改成竖排，Slack 才不会原样显示竖线', () => {
@@ -89,6 +92,13 @@ test('Slack 私聊和频道都能用 ! 与全角斜杠发送已知命令', () =>
   const bare = slackRoute({ type: 'app_mention', channel: 'C01ABC', channel_type: 'channel', user: 'U1', text: '<@U0BOT>', ts: '1700000000.000600' }, BOT)
   assert.equal(bare.text, '<@U0BOT>')
   assert.equal(bare.command, undefined)
+  // 已经是 / 命令的正文也要原样投递，不能等 normalizeSlackCommand 改写才算命令。
+  const dmCommand = slackRoute({ type: 'message', channel: 'D01ABC', channel_type: 'im', user: 'U1', text: '/help', ts: '1700000000.000700' }, BOT)
+  assert.equal(dmCommand.text, '/help')
+  assert.equal(dmCommand.command, true)
+  const channelCommand = slackRoute({ type: 'app_mention', channel: 'C01ABC', channel_type: 'channel', user: 'U1', text: '<@U0BOT> /help', ts: '1700000000.000800' }, BOT)
+  assert.equal(channelCommand.text, '/help')
+  assert.equal(channelCommand.command, true)
 })
 
 test('频道被 @ 后在该消息的线程内回复', () => {
@@ -126,6 +136,18 @@ test('线程历史块排最旧在前，排除触发消息并保留机器人发�
     { ts: '1700000002.000200', bot_id: 'B9', text: 'Dot 的回复' },
     { ts: '1700000003.000300', user: 'U0CPA7UGWMR', username: 'hmkhang24-dot', bot_id: 'B0DOT', text: '请 <@U0CPA7UGWMR> 复核' },
   ]), '[Slack thread history (3 earlier messages):\nU1 (Slack human): 第一句\nB9 (Slack bot, bot_id B9): Dot 的回复\nhmkhang24-dot (Slack bot, bot_id B0DOT, user_id U0CPA7UGWMR): 请 <@U0CPA7UGWMR> 复核]\n\n')
+})
+
+test('线程历史截断不切断提及 token，400 字预算仍然生效', () => {
+  const mention = '<@U0CPA7UGWMR>'
+  const long = 'x'.repeat(395) + mention
+  assert.ok(long.length > 400)
+  assert.equal(formatSlackHistory([{ ts: '1.1', user: 'U1', text: long }]), `[Slack thread history (1 earlier messages):\nU1 (Slack human): ${long}]\n\n`)
+  // 没有提及的长正文照旧截到 400 字。
+  const plain = 'y'.repeat(450)
+  const clipped = formatSlackHistory([{ ts: '1.2', user: 'U1', text: plain }])
+  assert.ok(clipped.includes('y'.repeat(400)))
+  assert.ok(!clipped.includes('y'.repeat(401)))
 })
 
 test('chatId 只接受合法频道号与线程时间戳', () => {
