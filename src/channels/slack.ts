@@ -464,6 +464,13 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
     return formatSlackHistory(Array.isArray(data.messages) ? data.messages : [], excludeTs)
   }
 
+  async function readHistoryByChatId(chatId: string): Promise<string> {
+    const route = parseSlackChatId(chatId)
+    if (route.threadTs) return loadThreadHistory(route.channel, route.threadTs)
+    const data = await api<{ messages?: SlackHistoryMessage[] }>('conversations.history', { channel: route.channel, limit: 20 })
+    return formatSlackHistory(Array.isArray(data.messages) ? data.messages : [])
+  }
+
   async function postMessage(chatId: string, text: string, signal?: AbortSignal, blocks?: unknown[]): Promise<{ ts?: string; channel?: string }> {
     const route = parseSlackChatId(chatId)
     return api<{ ts?: string; channel?: string }>('chat.postMessage', {
@@ -481,19 +488,7 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
     const route = slackRoute(event, botUserId, participatedThreads)
     if (!route) return
     if (!firstSight(seenEvents, `${route.channel}:${route.messageId}`)) return
-    const wasKnownThread = Boolean(route.threadKey && participatedThreads.has(route.threadKey))
     if (route.threadKey) rememberThread(route.threadKey)
-    let text = route.text
-    // 首次进入新线程时先补历史：事件里只带当条消息，前面的对话不在 DSH 会话里。
-    if (route.threadKey && !wasKnownThread && route.threadTs && !stopped) {
-      try {
-        const history = await loadThreadHistory(route.channel, route.threadTs, route.messageId)
-        if (history) text = history + text
-      } catch {
-        if (stopped) return
-        log('[slack] 线程历史读取失败，本次按无历史处理')
-      }
-    }
     let media: ImMedia[] = []
     if (event.files?.length) {
       try {
@@ -512,7 +507,7 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
       chatId: route.chatId,
       userId: route.userId,
       ...(route.username ? { username: route.username } : {}),
-      text,
+      text: route.text,
       ...(media.length ? { media } : {}),
       kind: route.kind,
       addressed: route.addressed,
@@ -866,6 +861,7 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
       }
     },
     setMessageHandler(next) { handler = next },
+    async readHistory(chatId) { return readHistoryByChatId(chatId) },
     async diagnose(signal) {
       const identity = await probe('bot', signal, async () => {
         const data = await diagnosticJson(`${apiBase}auth.test`, signal, {}, { authorization: `Bearer ${token}` })

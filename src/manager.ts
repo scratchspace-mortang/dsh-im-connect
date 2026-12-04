@@ -1650,6 +1650,25 @@ export class ChannelManager {
     return this.engine.segmentInstructionForSession(sessionId)
   }
 
+  /** 供 slack_read_thread 工具调用：在运行中的 Slack 适配器里按 chatId 读历史。 */
+  async readSlackHistory(chatId: string): Promise<string> {
+    for (const adapter of this.running.values()) {
+      if (adapter.id !== 'slack' || typeof adapter.readHistory !== 'function') continue
+      try {
+        const text = await adapter.readHistory(chatId)
+        if (text) return text
+      } catch { /* 尝试下一份 Slack 账号 */ }
+    }
+    return ''
+  }
+
+  /** 告知 IM 会话当前 Slack 聊天的位置，助手据此调用 slack_read_thread。 */
+  slackLocationHintForSession(sessionId: string): string {
+    const chatId = this.engine.chatIdForSession(sessionId)
+    if (!chatId) return ''
+    return `You are in Slack chat ${chatId}. When the task needs earlier thread messages, call slack_read_thread with chat_id="${chatId}" instead of guessing.`
+  }
+
 
   pendingRequests(): Array<PendingRequest & { channelId: string }> {
     return Object.entries(this.store.pending).flatMap(([channelId, list]) =>

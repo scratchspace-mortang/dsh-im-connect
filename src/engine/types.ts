@@ -61,6 +61,8 @@ export interface ChannelAdapter {
   sendFile?(chatId: string, file: { name: string; data: Uint8Array }, signal?: AbortSignal): Promise<void>
   setMessageHandler(handler: (msg: ImMessage) => void | Promise<void>): void
   status(): string
+  /** 按需读取聊天历史（仅当前渠道返回非空串）；Slack 渠道复用 conversations.replies/history。 */
+  readHistory?(chatId: string): Promise<string>
   /** 使用平台查询或现有连接心跳诊断，不发送聊天消息，也不启动新连接。 */
   diagnose?(signal: AbortSignal): Promise<import('../channels/diagnostics.js').DiagnosticCheck[]>
   loginUrl?(): string | undefined
