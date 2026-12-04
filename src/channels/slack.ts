@@ -185,11 +185,13 @@ export function slackRoute(
   if (event.type !== 'message' && event.type !== 'app_mention') return undefined
   if (event.hidden === true) return undefined
   if (event.subtype !== undefined && !MESSAGE_SUBTYPES.has(event.subtype)) return undefined
-  if (event.bot_id || !event.channel || !CHANNEL_ID.test(event.channel) || !event.ts || !MESSAGE_TS.test(event.ts)) return undefined
+  if (!event.channel || !CHANNEL_ID.test(event.channel) || !event.ts || !MESSAGE_TS.test(event.ts)) return undefined
   const userId = typeof event.user === 'string' ? event.user : ''
   if (!userId || userId === botUserId) return undefined
   const direct = event.channel_type === 'im'
   const mentioned = event.type === 'app_mention' || slackMentionsBot(event.text, botUserId)
+  // Allow other bots to drive this bot only when they explicitly @ it, so two bots cannot loop on thread follow-ups.
+  if (event.bot_id && !mentioned) return undefined
   const inbound = slackInboundText(event.text ?? '', botUserId)
   const text = normalizeSlackCommand(inbound)
   const prefixed = text.startsWith('/') && text !== inbound

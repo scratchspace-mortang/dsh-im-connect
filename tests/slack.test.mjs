@@ -72,6 +72,13 @@ test('线程内后续消息不必再次 @；机器人自己、编辑事件、其
   assert.equal(slackRoute({ type: 'message', channel: 'C01ABC', channel_type: 'channel', user: 'U2', bot_id: 'B9', text: '别的机器人', ts: '1700000005.000600' }, BOT), undefined)
 })
 
+test('其他机器人在被 @ 时可以驱动本机器人，未被 @ 时仍不触发', () => {
+  const route = slackRoute({ type: 'app_mention', channel: 'C01ABC', channel_type: 'channel', user: 'U2', bot_id: 'B9', text: '<@U0BOT> 接力给 DSH', ts: '1700000006.000700' }, BOT)
+  assert.equal(route.chatId, 'C01ABC~1700000006.000700')
+  assert.equal(route.text, '接力给 DSH')
+  assert.equal(slackRoute({ type: 'message', channel: 'C01ABC', channel_type: 'channel', user: 'U2', bot_id: 'B9', text: '只在线程里接话', ts: '1700000007.000800', thread_ts: '1700000000.000100' }, BOT, new Map([['C01ABC~1700000000.000100', Date.now() + 60_000]])), undefined)
+})
+
 test('chatId 只接受合法频道号与线程时间戳', () => {
   assert.deepEqual(parseSlackChatId('D01ABC'), { channel: 'D01ABC' })
   assert.deepEqual(parseSlackChatId('C01ABC~1700000000.000100'), { channel: 'C01ABC', threadTs: '1700000000.000100' })
