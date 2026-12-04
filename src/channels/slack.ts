@@ -54,6 +54,7 @@ interface SlackEvent {
   user?: string
   username?: string
   bot_id?: string
+  bot_profile?: { name?: string }
   text?: string
   ts?: string
   thread_ts?: string
@@ -91,6 +92,8 @@ export interface SlackRoute {
   messageId: string
   actionToken?: string
   threadKey?: string
+  /** text 已改写成命令：投递时不能加发送者前缀，否则网关解析不出命令。 */
+  command?: boolean
 }
 
 const API = 'https://slack.com/api/'
@@ -105,7 +108,7 @@ const RECONNECT_DELAYS = [1_000, 3_000, 5_000, 10_000, 30_000]
 /** url_private 只允许 Slack 自己的文件域名，令牌不能跟着任意地址走。 */
 const FILE_HOSTS = new Set(['files.slack.com'])
 /** 事件里只处理这几种消息子类型，其余（编辑、撤回、入群等）不驱动 agent。 */
-const MESSAGE_SUBTYPES = new Set(['file_share', 'thread_broadcast'])
+const MESSAGE_SUBTYPES = new Set(['file_share', 'thread_broadcast', 'bot_message'])
 const AUTH_ERRORS = new Set(['invalid_auth', 'not_authed', 'account_inactive', 'token_revoked', 'invalid_refresh_token', 'not_allowed_token_type', 'missing_scope'])
 
 const CHANNEL_ID = /^[A-Za-z0-9]{2,32}$/
@@ -135,10 +138,20 @@ function errorMessage(error: unknown): string {
 export interface SlackHistoryMessage {
   ts?: string
   user?: string
+  username?: string
   bot_id?: string
+  bot_profile?: { name?: string }
   text?: string
   type?: string
   subtype?: string
+}
+
+/** 交付给 agent 的发送者身份：谁在说话、机器人还是人、以及可以 @ 回去的用户 ID。 */
+function slackSenderLabel(name: string | undefined, userId: string | undefined, botId: string | undefined): string {
+  const label = name?.trim() || userId || botId || 'unknown'
+  const kind = botId ? 'Slack bot' : 'Slack human'
+  const ids = [botId ? `bot_id ${botId}` : '', userId && userId !== label ? `user_id ${userId}` : ''].filter(Boolean).join(', ')
+  return ids ? `${label} (${kind}, ${ids})` : `${label} (${kind})`
 }
 
 const HISTORY_MAX_MESSAGES = 20
@@ -152,7 +165,11 @@ export function formatSlackHistory(messages: SlackHistoryMessage[], excludeTs?: 
   const lines: string[] = []
   let total = 0
   for (const m of kept) {
-    const author = typeof m.user === 'string' && m.user !== '' ? m.user : (typeof m.bot_id === 'string' && m.bot_id !== '' ? `bot:${m.bot_id}` : 'unknown')
+    const author = slackSenderLabel(
+      m.username ?? m.bot_profile?.name,
+      typeof m.user === 'string' && m.user !== '' ? m.user : undefined,
+      typeof m.bot_id === 'string' && m.bot_id !== '' ? m.bot_id : undefined,
+    )
     const text = clip(m.text!.trim(), HISTORY_MESSAGE_CHARS)
     const cost = text.length + author.length + 2
     if (total + cost > HISTORY_TOTAL_CHARS) break
@@ -219,15 +236,20 @@ export function slackRoute(
   if (!event.channel || !CHANNEL_ID.test(event.channel) || !event.ts || !MESSAGE_TS.test(event.ts)) return undefined
   const userId = typeof event.user === 'string' ? event.user : ''
   if (!userId || userId === botUserId) return undefined
+  const username = event.username ?? event.bot_profile?.name
   const direct = event.channel_type === 'im'
   const mentioned = event.type === 'app_mention' || slackMentionsBot(event.text, botUserId)
   // 文件分享是用户明确发来的内容，即使没有 @ 机器人也必须进入会话；机器人上传的文件同样放行。
   const fileShare = event.subtype === 'file_share' && Array.isArray(event.files) && event.files.length > 0
   // Allow other bots to drive this bot only when they explicitly @ it, so two bots cannot loop on thread follow-ups.
   if (event.bot_id && !mentioned && !fileShare) return undefined
-  const inbound = slackInboundText(event.text ?? '', botUserId)
-  const text = normalizeSlackCommand(inbound)
-  const prefixed = text.startsWith('/') && text !== inbound
+  // 投递正文保留所有提及（包括本机器人自己的），否则 agent 只看得到空白；
+  // 只有命令改写要先去掉了本机器人提及的文本，! 命令才解析得出来。
+  const inbound = slackInboundText(event.text ?? '')
+  const commandInput = slackInboundText(event.text ?? '', botUserId)
+  const command = normalizeSlackCommand(commandInput)
+  const prefixed = command !== commandInput && command !== ''
+  const text = prefixed ? command : inbound
   const threadRoot = direct ? undefined : (event.thread_ts && MESSAGE_TS.test(event.thread_ts) ? event.thread_ts : event.ts)
   const threadKey = threadRoot === event.ts ? `${event.channel}~${event.ts}` : `${event.channel}~${threadRoot ?? ''}`
   const inKnownThread = !direct && Boolean(event.thread_ts) && Boolean(knownThreads?.has(threadKey))
@@ -240,10 +262,11 @@ export function slackRoute(
     kind: direct ? 'dm' : 'group',
     addressed,
     userId,
-    ...(event.username ? { username: event.username } : {}),
+    ...(username ? { username } : {}),
     text,
     messageId: event.ts,
     ...(direct ? {} : { threadKey }),
+    ...(prefixed ? { command: true } : {}),
   }
 }
 
@@ -358,24 +381,39 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let botUserId = ''
   let botId = ''
+  /** 入站出现过的 Slack 用户名 → 用户 ID；出站 @名字 要换成用户 ID 才是真提及。 */
+  const mentionUsers = new Map<string, string>()
   /** Slack 会同时投递 app_mention 与 message 事件，按 channel+ts 去重。 */
   const seenEvents = new Map<string, number>()
   /** 参与过的线程：后续没被 @ 的线程回复也要继续响应。 */
   const participatedThreads = new Map<string, number>()
   const threadFile = config.stateDir
-    ? new JsonStateFile<{ botUserId?: string; threads?: unknown }>(join(config.stateDir, 'slack-threads.json'), {})
+    ? new JsonStateFile<{ botUserId?: string; threads?: unknown; users?: unknown }>(join(config.stateDir, 'slack-threads.json'), {})
     : undefined
 
   function restoreThreads(identity: string): void {
-    if (botUserId !== identity) participatedThreads.clear()
+    if (botUserId !== identity) {
+      participatedThreads.clear()
+      mentionUsers.clear()
+    }
     const saved = threadFile?.read()
-    if (saved?.botUserId !== identity || !Array.isArray(saved.threads)) return
-    for (const key of saved.threads.slice(-512)) {
-      if (typeof key !== 'string') continue
-      try {
-        const route = parseSlackChatId(key)
-        if (route.threadTs) participatedThreads.set(key, Number.POSITIVE_INFINITY)
-      } catch { /* 忽略损坏的线程记录，不能扩大免提及范围。 */ }
+    if (saved?.botUserId !== identity) return
+    if (Array.isArray(saved.threads)) {
+      for (const key of saved.threads.slice(-512)) {
+        if (typeof key !== 'string') continue
+        try {
+          const route = parseSlackChatId(key)
+          if (route.threadTs) participatedThreads.set(key, Number.POSITIVE_INFINITY)
+        } catch { /* 忽略损坏的线程记录，不能扩大免提及范围。 */ }
+      }
+    }
+    if (Array.isArray(saved.users)) {
+      for (const entry of saved.users.slice(-512)) {
+        if (!Array.isArray(entry) || entry.length !== 2) continue
+        const [name, id] = entry
+        if (typeof name !== 'string' || !name || typeof id !== 'string' || !id) continue
+        mentionUsers.set(name, id)
+      }
     }
   }
 
@@ -385,14 +423,37 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
     while (store.size > 512) store.delete(store.keys().next().value!)
   }
 
+  function saveState(): void {
+    if (!threadFile) return
+    try { threadFile.write({ botUserId, threads: [...participatedThreads.keys()], users: [...mentionUsers] }) }
+    catch { log('[slack] 线程与用户名记录保存失败，重启后可能需要重新 @机器人') }
+  }
+
   function rememberThread(key: string): void {
     participatedThreads.delete(key)
     participatedThreads.set(key, Number.POSITIVE_INFINITY)
     while (participatedThreads.size > 512) participatedThreads.delete(participatedThreads.keys().next().value!)
-    if (threadFile) {
-      try { threadFile.write({ botUserId, threads: [...participatedThreads.keys()] }) }
-      catch { log('[slack] 参与线程记录保存失败，重启后可能需要重新 @机器人') }
-    }
+    saveState()
+  }
+
+  /** 记住入站消息里的用户名，出站时把 @名字 渲染成真实提及。 */
+  function rememberMentionUser(name: string | undefined, userId: string | undefined): void {
+    const handle = name?.trim().toLowerCase() ?? ''
+    if (!handle || !userId || mentionUsers.get(handle) === userId) return
+    mentionUsers.set(handle, userId)
+    while (mentionUsers.size > 512) mentionUsers.delete(mentionUsers.keys().next().value!)
+    saveState()
+  }
+
+  /** 交付正文必须带发送者身份：否则 agent 分不清谁在说话，也拿不到可以 @ 回去的用户 ID。 */
+  function withSender(event: SlackEvent, route: SlackRoute): string {
+    const label = slackSenderLabel(route.username, route.userId, typeof event.bot_id === 'string' ? event.bot_id : undefined)
+    return route.text ? `${label}: ${route.text}` : label
+  }
+
+  async function deliver(message: ImMessage): Promise<void> {
+    rememberMentionUser(message.username, message.userId)
+    await handler?.(message)
   }
 
   function firstSight(store: Map<string, number>, key: string): boolean {
@@ -516,11 +577,11 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
       }
     }
     if (stopped) return
-    await handler?.({
+    await deliver({
       chatId: route.chatId,
       userId: route.userId,
       ...(route.username ? { username: route.username } : {}),
-      text: route.text,
+      text: route.command ? route.text : withSender(event, route),
       ...(media.length ? { media } : {}),
       kind: route.kind,
       addressed: route.addressed,
@@ -537,7 +598,7 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
     if (envelope.type === 'interactive') {
       const route = slackActionRoute(envelope.payload as SlackInteraction)
       if (!route) return
-      await handler?.({
+      await deliver({
         chatId: route.chatId,
         userId: route.userId,
         ...(route.username ? { username: route.username } : {}),
@@ -578,7 +639,7 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
         if (!threadTs) return
       }
       if (kind === 'group' && threadTs) rememberThread(`${channel}~${threadTs}`)
-      await handler?.({
+      await deliver({
         chatId: slackChatId(channel, threadTs),
         userId,
         ...(payload?.user_name ? { username: payload.user_name } : {}),
@@ -748,7 +809,7 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
     },
     canDeliverDeferred() { return !stopped && statusText === '长连接已建立' },
     async send(chatId, text) {
-      const rendered = prepareSlackText(text)
+      const rendered = prepareSlackText(text, mentionUsers)
       const parts = codePoints(rendered).length <= MESSAGE_LIMIT ? [rendered] : splitText(rendered, MESSAGE_LIMIT)
       let delivered = false
       for (const part of parts) {
@@ -788,7 +849,7 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
       }, { signal: abort, form: true })
     },
     async sendChoices(message, text, buttons) {
-      const rendered = prepareSlackText(text)
+      const rendered = prepareSlackText(text, mentionUsers)
       if (!buttons.length || buttons.length > MAX_BUTTONS || codePoints(rendered).length > MESSAGE_LIMIT) {
         throw choiceSendError(Object.assign(new Error('slack-choice-limit'), { status: 400, rejected: true }))
       }
@@ -857,14 +918,14 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
             timer = undefined
             const next = pending
             pending = undefined
-            if (next !== undefined) inflight = inflight.then(() => flush(prepareSlackText(next), false))
+            if (next !== undefined) inflight = inflight.then(() => flush(prepareSlackText(next, mentionUsers), false))
           }, FLUSH_INTERVAL_MS)
         },
         async finish(text) {
           if (timer) clearTimeout(timer)
           timer = undefined
           await inflight.catch(() => undefined)
-          const parts = splitText(prepareSlackText(text || pending || last), MESSAGE_LIMIT)
+          const parts = splitText(prepareSlackText(text || pending || last, mentionUsers), MESSAGE_LIMIT)
           await flush(parts[0] || '…', true)
           for (const part of parts.slice(1)) {
             if (part.trim() === '') continue

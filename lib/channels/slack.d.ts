@@ -39,6 +39,9 @@ interface SlackEvent {
     user?: string;
     username?: string;
     bot_id?: string;
+    bot_profile?: {
+        name?: string;
+    };
     text?: string;
     ts?: string;
     thread_ts?: string;
@@ -82,11 +85,17 @@ export interface SlackRoute {
     messageId: string;
     actionToken?: string;
     threadKey?: string;
+    /** text 已改写成命令：投递时不能加发送者前缀，否则网关解析不出命令。 */
+    command?: boolean;
 }
 export interface SlackHistoryMessage {
     ts?: string;
     user?: string;
+    username?: string;
     bot_id?: string;
+    bot_profile?: {
+        name?: string;
+    };
     text?: string;
     type?: string;
     subtype?: string;

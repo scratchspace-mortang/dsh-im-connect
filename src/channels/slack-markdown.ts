@@ -24,9 +24,9 @@ export function escapeSlackText(value: string): string {
  * 出站用户提及必须保持 <@U...>，否则 Slack 只会显示转义后的文本，不会通知。
  * 只还原严格用户 ID 形式的提及；代码段不调用本函数，尖括号仍按原样转义。
  */
-const ESCAPED_USER_MENTION = /&lt;@([A-Z0-9]+)&gt;/g
+const ESCAPED_USER_MENTION = /&lt;@([A-Z0-9]+)(?:\|([^&]*))?&gt;/g
 function restoreSlackMentions(value: string): string {
-  return value.replace(ESCAPED_USER_MENTION, '<@$1>')
+  return value.replace(ESCAPED_USER_MENTION, (_match, id: string, name?: string) => (name ? `<@${id}|${name}>` : `<@${id}>`))
 }
 
 /** 逐行竖排：前两列合成粗体标题，其余列写成「表头：值」。 */
@@ -135,9 +135,26 @@ export function toSlackMrkdwn(text: string): string {
   return out.join('\n')
 }
 
+/**
+ * 已知 Slack 用户名 → 用户 ID。出站正文里的 @名字 只有写成 <@U...> 才会真正通知对方；
+ * 目录来自入站事件里已经出现过的用户，不需要额外的授权范围。
+ */
+export type SlackMentionDirectory = ReadonlyMap<string, string>
+
+const MENTION_HANDLE = /(?<![A-Za-z0-9_@<])@([A-Za-z0-9][A-Za-z0-9._-]*)/g
+
+/** 把已知用户名的 @提及 换成真实提及；未知名字、邮箱和已有的 <@U...> 保持原样。 */
+export function renderSlackMentions(text: string, mentions?: SlackMentionDirectory): string {
+  if (!mentions || mentions.size === 0) return text
+  return text.replace(MENTION_HANDLE, (match, handle: string) => {
+    const id = mentions.get(handle.toLowerCase())
+    return id ? `<@${id}>` : match
+  })
+}
+
 /** 出站正文：先转换再交给渠道分片，保证分片边界看到的是最终文本。 */
-export function prepareSlackText(text: string): string {
-  return toSlackMrkdwn(text)
+export function prepareSlackText(text: string, mentions?: SlackMentionDirectory): string {
+  return toSlackMrkdwn(renderSlackMentions(text, mentions))
 }
 
 const USER_MENTION = /<@([A-Z0-9]+)(?:\|([^>]*))?>/g
@@ -151,12 +168,13 @@ function unescapeSlack(value: string): string {
 }
 
 /**
- * Slack 事件文本是 mrkdwn，命令必须看到纯文本。链接还原成 Markdown，
- * 用户提及留名字（没有名字时留空），机器人自己的提及直接去掉。
+ * Slack 事件文本是 mrkdwn，命令必须看到纯文本。链接还原成 Markdown；
+ * 提及 token 原样保留（<@用户ID> 与 <@用户ID|名字>），出站时能原样变回提及；
+ * 只有机器人自己的提及直接去掉，命令才解析得出来。
  */
 export function slackInboundText(text: string, botUserId?: string): string {
   let value = unescapeSlack(text ?? '')
-  value = value.replace(USER_MENTION, (_match, id: string, name?: string) => (botUserId && id === botUserId ? '' : (name ? `@${name}` : '')))
+  value = value.replace(USER_MENTION, (match, id: string) => (botUserId && id === botUserId ? '' : match))
   value = value.replace(CHANNEL_LINK, (_match, _id: string, name?: string) => (name ? `#${name}` : ''))
   value = value.replace(SPECIAL_MENTION, (_match, name?: string) => (name ? `@${name}` : ''))
   value = value.replace(LABELLED_LINK, (_match, url: string, label: string) => (label && label !== url ? `[${label}](${url})` : url))

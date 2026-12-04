@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createSlackChannel, formatSlackHistory, parseSlackChatId, slackActionRoute, slackRoute, slackSocketUrl } from '../lib/channels/slack.js'
-import { slackInboundText, toSlackMrkdwn } from '../lib/channels/slack-markdown.js'
+import { prepareSlackText, slackInboundText, toSlackMrkdwn } from '../lib/channels/slack-markdown.js'
 
 const BOT = 'U0BOT'
 
@@ -23,14 +23,27 @@ test('出站保留用户提及，代码里的尖括号仍然转义', () => {
   assert.equal(toSlackMrkdwn('**<@U0CPA7UGWMR>**'), '*<@U0CPA7UGWMR>*')
   assert.equal(toSlackMrkdwn('`<@U0CPA7UGWMR>`'), '`&lt;@U0CPA7UGWMR&gt;`')
 })
+test('出站 @用户名 在已知用户 ID 时渲染成真正的提及', () => {
+  const users = new Map([['hmkhang24-dot', 'U0CPA7UGWMR']])
+  assert.equal(prepareSlackText('请 @hmkhang24-dot 复核', users), '请 <@U0CPA7UGWMR> 复核')
+  assert.equal(prepareSlackText('请 **@hmkhang24-dot** 复核', users), '请 *<@U0CPA7UGWMR>* 复核')
+  assert.equal(prepareSlackText('@hmkhang24-dot 和 ops@example.com', users), '<@U0CPA7UGWMR> 和 ops@example.com')
+  assert.equal(prepareSlackText('ops@hmkhang24-dot 不是提及', users), 'ops@hmkhang24-dot 不是提及')
+  assert.equal(prepareSlackText('<@U0CPA7UGWMR> 已提及', users), '<@U0CPA7UGWMR> 已提及')
+  assert.equal(prepareSlackText('<@U0CPA7UGWMR|hmkhang24-dot> 已提及', users), '<@U0CPA7UGWMR|hmkhang24-dot> 已提及')
+  assert.equal(prepareSlackText('没有目录时 @hmkhang24-dot 保持原样'), '没有目录时 @hmkhang24-dot 保持原样')
+})
+
 test('管道表格改成竖排，Slack 才不会原样显示竖线', () => {
   const table = ['| 名称 | 状态 | 备注 |', '| --- | --- | --- |', '| 构建 | 成功 | 无 |'].join('\n')
   assert.equal(toSlackMrkdwn(table), '*构建 · 成功*\n备注：无')
 })
 
-test('入站 mrkdwn 还原成纯文本：提及、频道引用、链接、实体', () => {
+test('入站 mrkdwn 还原成纯文本：提及保留成可读形式，命令才去掉自己的提及', () => {
   assert.equal(slackInboundText('<@U0BOT> /menu', BOT), '/menu')
-  assert.equal(slackInboundText('你好 <@U123|张三>', BOT), '你好 @张三')
+  assert.equal(slackInboundText('<@U0BOT> /menu'), '<@U0BOT> /menu')
+  assert.equal(slackInboundText('你好 <@U123|张三>', BOT), '你好 <@U123|张三>')
+  assert.equal(slackInboundText('请 <@U0CPA7UGWMR> 复核'), '请 <@U0CPA7UGWMR> 复核')
   assert.equal(slackInboundText('看 <https://example.com|文档> 和 <https://a.com>', BOT), '看 [文档](https://example.com) 和 https://a.com')
   assert.equal(slackInboundText('&lt;b&gt; &amp; 粗', BOT), '<b> & 粗')
 })
@@ -67,6 +80,15 @@ test('Slack 私聊和频道都能用 ! 与全角斜杠发送已知命令', () =>
   assert.equal(channel.text, '/help')
   assert.equal(channel.addressed, true)
   assert.equal(channel.threadTs, '1700000000.000400')
+  // 频道里命令前面通常带着 @机器人：命令仍要改写，提及不能挡住解析。
+  const mentioned = slackRoute({ type: 'app_mention', channel: 'C01ABC', channel_type: 'channel', user: 'U1', text: '<@U0BOT> !m', ts: '1700000000.000500' }, BOT)
+  assert.equal(mentioned.text, '/menu')
+  assert.equal(mentioned.addressed, true)
+  assert.equal(mentioned.command, true)
+  // 只有提及没有正文时不能把正文变成空串。
+  const bare = slackRoute({ type: 'app_mention', channel: 'C01ABC', channel_type: 'channel', user: 'U1', text: '<@U0BOT>', ts: '1700000000.000600' }, BOT)
+  assert.equal(bare.text, '<@U0BOT>')
+  assert.equal(bare.command, undefined)
 })
 
 test('频道被 @ 后在该消息的线程内回复', () => {
@@ -74,7 +96,7 @@ test('频道被 @ 后在该消息的线程内回复', () => {
   assert.equal(route.chatId, 'C01ABC~1700000000.000100')
   assert.equal(route.threadTs, '1700000000.000100')
   assert.equal(route.kind, 'group')
-  assert.equal(route.text, '跑一下测试')
+  assert.equal(route.text, '<@U0BOT> 跑一下测试')
   assert.equal(route.threadKey, 'C01ABC~1700000000.000100')
 })
 
@@ -92,14 +114,18 @@ test('线程内后续消息不必再次 @；机器人自己、编辑事件、其
 test('其他机器人在被 @ 时可以驱动本机器人，未被 @ 时仍不触发', () => {
   const route = slackRoute({ type: 'app_mention', channel: 'C01ABC', channel_type: 'channel', user: 'U2', bot_id: 'B9', text: '<@U0BOT> 接力给 DSH', ts: '1700000006.000700' }, BOT)
   assert.equal(route.chatId, 'C01ABC~1700000006.000700')
-  assert.equal(route.text, '接力给 DSH')
+  assert.equal(route.text, '<@U0BOT> 接力给 DSH')
   assert.equal(slackRoute({ type: 'message', channel: 'C01ABC', channel_type: 'channel', user: 'U2', bot_id: 'B9', text: '只在线程里接话', ts: '1700000007.000800', thread_ts: '1700000000.000100' }, BOT, new Map([['C01ABC~1700000000.000100', Date.now() + 60_000]])), undefined)
 })
 
 test('线程历史块排最旧在前，排除触发消息并保留机器人发言', () => {
   assert.equal(formatSlackHistory([]), '')
   assert.equal(formatSlackHistory([{ ts: '1700000003.000300', user: 'U1', text: '触发消息' }], '1700000003.000300'), '')
-  assert.equal(formatSlackHistory([{ ts: '1700000001.000100', user: 'U1', text: '第一句' }, { ts: '1700000002.000200', bot_id: 'B9', text: 'Dot 的回复' }]), '[Slack thread history (2 earlier messages):\nU1: 第一句\nbot:B9: Dot 的回复]\n\n')
+  assert.equal(formatSlackHistory([
+    { ts: '1700000001.000100', user: 'U1', text: '第一句' },
+    { ts: '1700000002.000200', bot_id: 'B9', text: 'Dot 的回复' },
+    { ts: '1700000003.000300', user: 'U0CPA7UGWMR', username: 'hmkhang24-dot', bot_id: 'B0DOT', text: '请 <@U0CPA7UGWMR> 复核' },
+  ]), '[Slack thread history (3 earlier messages):\nU1 (Slack human): 第一句\nB9 (Slack bot, bot_id B9): Dot 的回复\nhmkhang24-dot (Slack bot, bot_id B0DOT, user_id U0CPA7UGWMR): 请 <@U0CPA7UGWMR> 复核]\n\n')
 })
 
 test('chatId 只接受合法频道号与线程时间戳', () => {

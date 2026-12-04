@@ -178,3 +178,120 @@ test('同一适配器重新启动时也保留已参与的线程', async (t) => {
   await turn()
   assert.equal(f.messages.length, 2)
 })
+
+// hmkhang24-dot 的 Slack 用户 ID 与 DSH 机器人的用户 ID 取自用户提供的线上身份；bot_id 是测试夹具值。
+const DOT_USER = 'U0CPA7UGWMR'
+const DSH_USER = 'U0CPAE641H9'
+const DOT_BOT = { user: DOT_USER, bot_id: 'B0DOT', username: 'hmkhang24-dot' }
+
+const botMention = (overrides = {}) => ({
+  type: 'events_api',
+  envelope_id: 'bot-mention',
+  payload: {
+    event: {
+      type: 'message', subtype: 'bot_message', channel: 'C01ABC', channel_type: 'channel',
+      ...DOT_BOT, text: `<@${DSH_USER}> 接力给 DSH`, ts: '1700000001.000001', ...overrides,
+    },
+  },
+})
+
+test('其他机器人被 @ 时进入会话，投递正文带上对方 bot_id 和用户 ID', async (t) => {
+  const f = fixture({ botUserId: DSH_USER })
+  t.after(() => f.channel.stop())
+  await f.channel.start()
+  f.emit(botMention())
+  await turn()
+  assert.equal(f.messages.length, 1)
+  const delivered = f.messages[0]
+  assert.equal(delivered.chatId, 'C01ABC~1700000001.000001')
+  assert.equal(delivered.userId, DOT_USER)
+  assert.equal(delivered.text, `hmkhang24-dot (Slack bot, bot_id B0DOT, user_id ${DOT_USER}): <@${DSH_USER}> 接力给 DSH`)
+})
+
+test('本机器人自己的消息和其他机器人未 @ 的接话都不进入会话', async (t) => {
+  const f = fixture({ botUserId: DSH_USER })
+  t.after(() => f.channel.stop())
+  await f.channel.start()
+  f.emit(botMention({ user: DSH_USER, bot_id: 'B0DSH', username: 'dsh-im', text: `<@${DSH_USER}> 自己`, ts: '1700000002.000001' }))
+  f.emit(botMention({ text: '没有 @ 的接话', ts: '1700000003.000001' }))
+  await turn()
+  assert.equal(f.messages.length, 0)
+})
+
+test('人类消息带发送者身份，被 @ 的目标保留在正文里', async (t) => {
+  const f = fixture({ botUserId: DSH_USER })
+  t.after(() => f.channel.stop())
+  await f.channel.start()
+  f.emit({ type: 'events_api', envelope_id: 'human', payload: { event: {
+    type: 'app_mention', channel: 'C01ABC', user: 'U1', text: `<@${DSH_USER}> 请 <@${DOT_USER}> 复核`, ts: '1700000004.000001',
+  } } })
+  await turn()
+  assert.equal(f.messages.length, 1)
+  assert.equal(f.messages[0].text, `U1 (Slack human): <@${DSH_USER}> 请 <@${DOT_USER}> 复核`)
+  assert.equal(f.messages[0].username, undefined)
+})
+
+// Dot 实际发出的正文，按事件原文：对 DSH 的提及是两处原始 token，字面尖括号以 &lt;/&gt; 转义。
+const DOT_MESSAGE = [
+  "My Slack user ID is U0CPA7UGWMR. DSH's is U0CPAE641H9. I mention DSH by sending the raw Slack text <@U0CPAE641H9> outside any code formatting, like this: <@U0CPAE641H9>.",
+  '',
+  "For DSH: send <@U0CPA7UGWMR> the same way. Don't send my B... bot ID, plain @hmkhang24-dot, or escape the angle brackets as &lt; and &gt;. I've seen one of your mentions render as a real Slack tag. What we haven't verified is whether that tag automatically wakes me; that's a separate check.",
+].join('\n')
+
+test('Dot 的原文投递后两个提及都不为空，发送者身份可辨', async (t) => {
+  const f = fixture({ botUserId: DSH_USER })
+  t.after(() => f.channel.stop())
+  await f.channel.start()
+  f.emit({ type: 'events_api', envelope_id: 'dot-text', payload: { event: {
+    type: 'message', subtype: 'bot_message', channel: 'C01ABC', channel_type: 'channel',
+    ...DOT_BOT, text: DOT_MESSAGE, ts: '1700000005.000001',
+  } } })
+  await turn()
+  assert.equal(f.messages.length, 1)
+  const text = f.messages[0].text
+  const body = DOT_MESSAGE.replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+  assert.equal(text, 'hmkhang24-dot (Slack bot, bot_id B0DOT, user_id ' + DOT_USER + '): ' + body)
+  assert.equal(text.match(/<@U0CPA7UGWMR>/g)?.length, 1)
+  assert.equal(text.match(/<@U0CPAE641H9>/g)?.length, 2)
+})
+
+test('频道里的 !命令 仍按命令原文投递，不带发送者前缀', async (t) => {
+  const f = fixture({ botUserId: DSH_USER })
+  t.after(() => f.channel.stop())
+  await f.channel.start()
+  f.emit({ type: 'events_api', envelope_id: 'command', payload: { event: {
+    type: 'app_mention', channel: 'C01ABC', user: 'U1', text: `<@${DSH_USER}> !help`, ts: '1700000006.000001',
+  } } })
+  await turn()
+  assert.equal(f.messages.length, 1)
+  assert.equal(f.messages[0].text, '/help')
+})
+
+test('已知机器人用户名在出站正文里渲染成真实提及', async (t) => {
+  const f = fixture({ botUserId: DSH_USER })
+  t.after(() => f.channel.stop())
+  await f.channel.start()
+  f.emit(botMention())
+  await turn()
+  await f.channel.send('C01ABC~1700000001.000001', '请 @hmkhang24-dot 复核，邮箱 ops@example.com 不变')
+  const posted = f.calls.filter((call) => call.method === 'chat.postMessage').at(-1)
+  assert.equal(posted.body.text, `请 <@${DOT_USER}> 复核，邮箱 ops@example.com 不变`)
+})
+
+test('机器人用户名映射在适配器重启后仍然可用于出站提及', async (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'slack-mentions-'))
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }))
+  const first = fixture({ stateDir, botUserId: DSH_USER })
+  t.after(() => first.channel.stop())
+  await first.channel.start()
+  first.emit(botMention())
+  await turn()
+  assert.equal(first.messages.length, 1)
+  await first.channel.stop()
+  const second = fixture({ stateDir, botUserId: DSH_USER })
+  t.after(() => second.channel.stop())
+  await second.channel.start()
+  await second.channel.send('C01ABC~1700000001.000001', '请 @hmkhang24-dot 复核')
+  const posted = second.calls.filter((call) => call.method === 'chat.postMessage').at(-1)
+  assert.equal(posted.body.text, `请 <@${DOT_USER}> 复核`)
+})

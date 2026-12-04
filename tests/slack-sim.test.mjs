@@ -155,7 +155,7 @@ test('Socket Mode：确认事件、驱动引擎，回复回到原私聊', async 
   await waitFor(() => messages.length === 1)
   assert.deepEqual(sim.acks, ['e1'])
   assert.equal(messages[0].chatId, 'D01ABC')
-  assert.equal(messages[0].text, '你好')
+  assert.equal(messages[0].text, 'U1 (Slack human): 你好')
   assert.equal(messages[0].kind, 'dm')
   assert.equal(messages[0].addressed, true)
 
@@ -196,7 +196,7 @@ test('Socket Mode：频道被 @ 在线程内回复，按钮回调带回同一会
   await waitFor(() => messages.length === 1)
   assert.equal(messages[0].chatId, 'C01ABC~1700000001.000200')
   assert.equal(messages[0].kind, 'group')
-  assert.equal(messages[0].text, '帮我看看')
+  assert.equal(messages[0].text, 'U1 (Slack human): <@U0BOT> 帮我看看')
 
   const receipt = await channel.sendChoices(messages[0], '选一个', [{ label: '继续', token: 'go' }])
   assert.equal(sim.posted.at(-1).thread_ts, '1700000001.000200')
@@ -310,7 +310,7 @@ test('频道斜杠命令开出的线程，后续没 @ 的追问仍然会收到',
     },
   })
   await waitFor(() => messages.length === 2)
-  assert.equal(messages[1].text, '那磁盘呢')
+  assert.equal(messages[1].text, 'U1 (Slack human): 那磁盘呢')
   assert.equal(messages[1].chatId, `C01GHI~${threadTs}`)
   assert.equal(messages[1].addressed, true)
 })
