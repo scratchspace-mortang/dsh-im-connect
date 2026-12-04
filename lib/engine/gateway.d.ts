@@ -183,6 +183,7 @@ export declare class ImEngine {
      * 给系统提示用的分段说明：只对本插件已绑定、且渠道已开放的会话生效，
      * 未绑定或该账号没开启分段回复时返回空串，提示词与发布前一致。
      */
+    chatIdForSession(sessionId: string): string;
     segmentInstructionForSession(sessionId: string): string;
     /**
      * 发送一个分片，平台明确拒绝时按 {@link SEND_RETRY_DELAYS_MS} 退避重试。

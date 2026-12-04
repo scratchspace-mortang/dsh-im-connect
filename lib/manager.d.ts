@@ -236,6 +236,10 @@ export declare class ChannelManager {
     private segmentDelayRange;
     /** 分段回复的系统提示说明；未绑定或该账号没开启时返回空串，由引擎判断。 */
     segmentInstructionForSession(sessionId: string): string;
+    /** 供 slack_read_thread 工具调用：在运行中的 Slack 适配器里按 chatId 读历史。 */
+    readSlackHistory(chatId: string): Promise<string>;
+    /** 告知 IM 会话当前 Slack 聊天的位置，助手据此调用 slack_read_thread。 */
+    slackLocationHintForSession(sessionId: string): string;
     pendingRequests(): Array<PendingRequest & {
         channelId: string;
     }>;
