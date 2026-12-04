@@ -270,3 +270,25 @@ test('文件上传最终失败保留 Slack 方法、状态和错误码', async (
     },
   )
 })
+
+test('文件上传票据和完成请求使用表单编码', async () => {
+  const calls = []
+  const impl = async (url, init) => {
+    const path = new URL(url).pathname.split('/').filter(Boolean).pop()
+    calls.push({ path, contentType: init?.headers?.['content-type'], body: String(init?.body) })
+    if (path === 'files.getUploadURLExternal') return Response.json({ ok: true, upload_url: 'https://files.slack.com/upload/1', file_id: 'F1' })
+    if (url.startsWith('https://files.slack.com/')) return new Response('', { status: 200 })
+    if (path === 'files.completeUploadExternal') return Response.json({ ok: true })
+    return Response.json({ ok: false, error: 'unknown_method' })
+  }
+  const channel = createSlackChannel({ token: 'xoxb-1', appToken: 'xapp-1', fetchImpl: impl }, () => {})
+  await channel.sendFile('C01ABC~1700000000.000100', { name: 'note.txt', data: Buffer.from('note') })
+  const ticket = calls.find((call) => call.path === 'files.getUploadURLExternal')
+  const complete = calls.find((call) => call.path === 'files.completeUploadExternal')
+  assert.ok(ticket)
+  assert.ok(complete)
+  assert.equal(ticket.contentType, 'application/x-www-form-urlencoded; charset=utf-8')
+  assert.equal(ticket.body, 'filename=note.txt&length=4')
+  assert.equal(complete.contentType, 'application/x-www-form-urlencoded; charset=utf-8')
+  assert.equal(complete.body, 'files=%5B%7B%22id%22%3A%22F1%22%2C%22title%22%3A%22note.txt%22%7D%5D&channel_id=C01ABC&thread_ts=1700000000.000100')
+})

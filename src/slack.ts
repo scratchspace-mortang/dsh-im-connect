@@ -273,6 +273,15 @@ export function slackActionRoute(payload: SlackInteraction): SlackRoute | undefi
   }
 }
 
+function encodeForm(body: Record<string, unknown>): string {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(body)) {
+    if (value === undefined) continue
+    params.set(key, typeof value === 'string' ? value : JSON.stringify(value))
+  }
+  return params.toString()
+}
+
 function slackError(method: string, status: number, code?: string): Error {
   const auth = status === 401 || (code !== undefined && AUTH_ERRORS.has(code))
   // 网关响应缺失或服务器内部错误不能证明请求未执行，不能据此自动补发。
@@ -396,14 +405,14 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
   async function api<T extends Record<string, unknown>>(
     method: string,
     body: Record<string, unknown> = {},
-    options: { token?: string; signal?: AbortSignal; timeoutMs?: number } = {},
+    options: { token?: string; signal?: AbortSignal; timeoutMs?: number; form?: boolean } = {},
   ): Promise<T> {
     const credential = options.token ?? token
     for (let attempt = 0; ; attempt += 1) {
       const response = await fetchImpl(`${apiBase}${method}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json; charset=utf-8', authorization: `Bearer ${credential}` },
-        body: JSON.stringify(body),
+        headers: { 'content-type': options.form ? 'application/x-www-form-urlencoded; charset=utf-8' : 'application/json; charset=utf-8', authorization: `Bearer ${credential}` },
+        body: options.form ? encodeForm(body) : JSON.stringify(body),
         signal: timeoutSignal(options.timeoutMs ?? 30_000, AbortSignal.any([...(options.signal ? [options.signal] : []), lifecycle.signal])),
         redirect: 'error',
       })
@@ -755,7 +764,7 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
       const ticket = await api<{ upload_url?: string; file_id?: string }>('files.getUploadURLExternal', {
         filename: name,
         length: file.data.byteLength,
-      }, { signal: abort })
+      }, { signal: abort, form: true })
       const uploadUrl = typeof ticket.upload_url === 'string' ? ticket.upload_url : ''
       const fileId = typeof ticket.file_id === 'string' ? ticket.file_id : ''
       if (!uploadUrl || !fileId) throw Object.assign(new Error('slack-upload-ticket'), { rejected: true, slackMethod: 'files.getUploadURLExternal' })
@@ -776,7 +785,7 @@ export function createSlackChannel(config: SlackConfig, log: (line: string) => v
         files: [{ id: fileId, title: name }],
         channel_id: route.channel,
         ...(route.threadTs ? { thread_ts: route.threadTs } : {}),
-      }, { signal: abort })
+      }, { signal: abort, form: true })
     },
     async sendChoices(message, text, buttons) {
       const rendered = prepareSlackText(text)
