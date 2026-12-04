@@ -162,6 +162,16 @@ test('线程历史截断不切断提及 token，400 字预算仍然生效', () =
   assert.ok(!clipped.includes('y'.repeat(401)))
 })
 
+test('历史截断在 400 字边界上开始一个提及，token 也要整段保留', () => {
+  const at = (prefix) => `[Slack thread history (1 earlier messages):\nU1 (Slack human): ${prefix}<@U0CPA7UGWMR>]\n\n`
+  // 第 400 个字符正好是 '<'：只看 400 字头部时找不到 '<@'，旧实现会把 token 切掉。
+  const boundary = 'x'.repeat(399)
+  assert.equal(formatSlackHistory([{ ts: '1.5', user: 'U1', text: boundary + '<@U0CPA7UGWMR>' }]), at(boundary))
+  // 398 字前缀仍照旧完整保留。
+  const before = 'x'.repeat(398)
+  assert.equal(formatSlackHistory([{ ts: '1.6', user: 'U1', text: before + '<@U0CPA7UGWMR>' }]), at(before))
+})
+
 test('历史截断补全超过 64 字符的提及 token', () => {
   const token = (size) => `<@${'A'.repeat(size)}>`
   const line = (mention) => `[Slack thread history (1 earlier messages):\nU1 (Slack human): ${'x'.repeat(395)}${mention}]\n\n`

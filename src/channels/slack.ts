@@ -136,7 +136,8 @@ function clipHistoryText(value: string, limit: number): string {
   const points = codePoints(value)
   if (points.length <= limit) return value
   const head = points.slice(0, limit).join('')
-  const open = head.lastIndexOf('<@')
+  // 截断点可能只留下开头的一半（'<' 在头里、'@' 在头外），这时也算未收口的提及。
+  const open = head.endsWith('<') && points[limit] === '@' ? head.length - 1 : head.lastIndexOf('<@')
   if (open < 0 || head.includes('>', open)) return head
   const close = value.indexOf('>', open)
   // 补全被切断的提及，范围由这一行自然限定；找不到收口就按原预算截断。
